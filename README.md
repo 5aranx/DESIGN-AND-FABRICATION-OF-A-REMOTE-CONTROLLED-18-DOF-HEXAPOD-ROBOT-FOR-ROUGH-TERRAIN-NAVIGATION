@@ -1,63 +1,98 @@
-# DESIGN AND FABRICATION OF A REMOTE-CONTROLLED 18-DOF HEXAPOD ROBOT FOR ROUGH TERRAIN NAVIGATION
+<div align="center">
 
-Firmware for a 6-legged, 18-servo walking robot built around a **Teensy 4.1** and a custom
-PCB. It is driven by a **USB gamepad** (via the Teensy USB host port) and shows live
-battery voltage, current, power and consumed capacity on a **128x64 SSD1306 OLED**.
+# 🦿 Remote-Controlled 18-DOF Hexapod Robot
+### Teensy 4.1 Walking-Robot Firmware — Gamepad Control, IMU Body Leveling & Battery Telemetry for Rough-Terrain Navigation
 
-The gait engine is an inverse-kinematics walker with two gaits (TRIPOD / WAVE), adjustable
-step length, step height, cadence and body height, plus a battery monitor with low-voltage
-alarm.
+[![C++](https://img.shields.io/badge/Language-C%2B%2B-00599C?style=flat&logo=cplusplus&logoColor=white)](https://isocpp.org/)
+[![Teensyduino](https://img.shields.io/badge/Arduino-Teensyduino-00878F?style=flat&logo=arduino&logoColor=white)](https://www.pjrc.com/teensy/teensyduino.html)
+[![Teensy 4.1](https://img.shields.io/badge/MCU-Teensy_4.1-2E7D32?style=flat)](https://www.pjrc.com/store/teensy41.html)
+[![SSD1306](https://img.shields.io/badge/Display-Adafruit_SSD1306-000000?style=flat&logo=adafruit&logoColor=white)](https://github.com/adafruit/Adafruit_SSD1306)
+[![MPU6050](https://img.shields.io/badge/IMU-MPU6050-6A1B9A?style=flat)](hexapod-18dof.ino)
+[![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
----
+<br/>
 
-## Table of contents
+<p align="center">
+  <b>Firmware for a six-legged, 18-servo walking robot driven by a USB gamepad, with IMU body leveling and live battery telemetry.</b><br/>
+  A Teensy 4.1 on a custom PCB reads a HID gamepad through its USB host port, walks TRIPOD and WAVE gaits on 18 MG995 servos, levels the body with an MPU6050 and reports voltage, current, power and charge on a 128×64 SSD1306 OLED.
+</p>
 
-- [Features](#features)
-- [Hardware](#hardware)
-- [Wiring / pin map](#wiring--pin-map)
-- [Controls](#controls)
-- [Serial commands](#serial-commands)
-- [Battery monitor](#battery-monitor)
-- [First-time setup & servo calibration](#first-time-setup--servo-calibration)
-- [Building and uploading](#building-and-uploading)
-- [How the gait engine works](#how-the-gait-engine-works)
-- [Tuning](#tuning)
-- [Troubleshooting](#troubleshooting)
-- [Safety](#safety)
-- [Credits](#credits)
+</div>
 
 ---
 
-## Features
+## 📌 Executive Summary
 
-- **18-DOF hexapod** – 6 legs x (coxa, femur, tibia), 3-DOF inverse kinematics per leg.
-- **USB gamepad control** – analog walk / strafe / yaw, body height on the right stick.
-- **Two gaits** – TRIPOD (fast, 3 legs always on the ground) and WAVE (slow, very stable,
-  one leg in the air at a time).
-- **Live tuning from the pad** – step length, step height and gait speed without reflashing.
-- **50 Hz servo frame** with per-axis smoothing, so the motion is not jerky.
-- **Safety defaults** – boots **DISARMED**; if the gamepad is unplugged the robot
-  automatically disarms.
-- **OLED battery monitor** – voltage, current, watts, percent, mAh consumed, low-battery
-  blink alarm; current sensor is auto-zeroed at boot.
-- **Serial console** – status print, raw gamepad axis/button dump, I2C scan.
+This repository holds the firmware of the project **Design and Fabrication of a Remote-Controlled 18-DOF Hexapod Robot for Rough Terrain Navigation**. The robot has six legs with three joints each — coxa, femur and tibia — driven by 18 MG995 180° servos, and is built around a **Teensy 4.1** on a custom PCB (servo headers, power, battery sensing). A USB gamepad plugged into the Teensy's USB host port controls it.
+
+The firmware is a single Arduino sketch, `hexapod-18dof.ino`. The current version walks in **servo-angle space** around a measured STAND pose instead of solving inverse kinematics: each leg's coxa sweeps the stride while femur and tibia lift the foot, phased by a TRIPOD or WAVE gait table. Every joint command then passes through inversion, trim, hard limits, a deadband and a 90 °/s slew limiter before it becomes a 50 Hz PWM pulse. An MPU6050 complementary filter feeds roll/pitch PI controllers that push the body back toward level through femur offsets, and a battery monitor drives the OLED with state of charge, consumption and a low-voltage alarm. The robot boots **DISARMED** in the SIT pose and disarms itself when the gamepad is lost.
 
 ---
 
-## Hardware
+## ✨ Key Features
+
+- **18 DOF** — 6 legs × (coxa, femur, tibia) on MG995 servos; 500–2500 µs pulses over 0–180°, generated as 50 Hz, 16-bit hardware PWM (`analogWrite`).
+- **Two gaits** — TRIPOD (two alternating tripods, three feet always on the ground) and WAVE (one leg in the air at a time), toggled with **X**.
+- **Live tuning from the pad** — step length, step height, gait frequency and body height change at runtime without reflashing; **BACK** restores the defaults.
+- **Jitter and current limiting** — 0.3° deadband and a 90 °/s slew limit on every joint; the tibia is hard-limited to 160°.
+- **IMU body leveling** — MPU6050 sampled every 5 ms, complementary filter (α = 0.98) and per-axis PI correction applied through the femurs; it switches itself off past 45° of tilt or after repeated I²C read failures.
+- **OLED battery monitor** — voltage, current, watts, percent, mAh consumed and a blinking low-battery alarm; the current sensor is auto-zeroed at boot.
+- **Safety defaults** — boots DISARMED and sitting; losing the gamepad disarms immediately; `CAL_MODE` holds every servo at 90° for horn alignment.
+- **Serial console** — status line, raw gamepad dump, I²C scan, leveling toggle and IMU recalibration at 115200 baud.
+
+---
+
+## 📐 System Architecture
+
+```
+                      ┌────────────────────────────────┐
+ USB HID gamepad ────►│ USB host       (USBHost_t36)   │
+ Serial console ◄────►│ USB serial     115200 baud     │
+ Battery ÷ 11.352 ───►│ pin 38 / A14   12-bit ADC      │       PWM · 50 Hz · 16-bit
+ Current 18.18 A/V ──►│ pin 39 / A15   12-bit ADC      ├──────────────────────────► 18 × MG995 servos
+                      │                                │       500 – 2500 µs        6 legs × {coxa, femur, tibia}
+                      │   Teensy 4.1 on custom PCB     │
+                      └───────────────┬────────────────┘
+                                      │ I²C (Wire) · SDA 18 · SCL 19 · 400 kHz
+                         ┌────────────┴─────────────┐
+                         ▼                          ▼
+                SSD1306 OLED 128×64           MPU6050 IMU
+                    0x3C / 0x3D                   0x68
+```
+
+The main loop services the USB host and the serial console on every pass and runs the rest on a fixed 50 Hz frame:
+
+```
+loop()
+├─ myusb.Task()                USB host stack
+├─ serial commands             d · s · i · l · c
+├─ imuUpdate()                 every 5 ms: complementary filter → PI → slew-limited correction
+└─ every 20 ms (50 Hz frame)
+   ├─ gamepad                  arm / pose / gait / tuning; vx (walk) and rot (turn)
+   ├─ gait clock               gaitT += cycleHz · clamp(max(|vx|, |rot|), 0.4, 1.0) · dt
+   ├─ computeLegAngles() × 6   STAND pose + stride / lift offsets + leveling → joint limits
+   ├─ writeServo() × 18        inversion · trim · clamp · 0.3° deadband · 90 °/s slew → PWM
+   ├─ updateBattery()          every 100 ms
+   └─ drawOLED()               every 500 ms
+```
+
+---
+
+## 🔌 Hardware & Wiring
 
 | Part | Notes |
 |---|---|
-| Teensy 4.1 | Main controller, runs the USB host stack |
+| Teensy 4.1 | Main controller; runs the USB host stack |
 | Custom PCB | Servo headers, power, battery sensing |
-| 18x hobby servos | 3 per leg (coxa / femur / tibia) |
-| USB gamepad | Any HID gamepad recognised by `USBHost_t36` |
-| SSD1306 OLED | 128x64, I2C, address `0x3C` or `0x3D` |
-| Battery pack | 3S Li-ion/LiPo nominal 11.1 V (3.3 Ah used for the fuel gauge) |
-| Voltage divider | Ratio **11.352:1** into pin 38 |
+| 18 × MG995 servos | 180° servos, 3 per leg (coxa / femur / tibia) |
+| USB gamepad | Any HID gamepad recognised by `USBHost_t36`, plugged into the Teensy **USB host** port |
+| SSD1306 OLED | 128×64, I²C, address `0x3C` or `0x3D` |
+| MPU6050 IMU | I²C address `0x68`, on the same bus as the OLED |
+| Battery pack | 3S Li-ion/LiPo, nominal 11.1 V; capacity constant `BATTERY_MAH = 3300` |
+| Voltage divider | Ratio **11.352 : 1** into pin 38 |
 | Current sensor | **18.18 A/V** output into pin 39 |
 
-Leg geometry and the IK are based on Emre Kalem & Özgür Toprak Önsoy's hexapod (MIT).
+**Leg geometry.** Link lengths of the legs, as used by the original inverse-kinematics version of the firmware (first commit); the current servo-angle gait does not need them.
 
 | Link | Length |
 |---|---|
@@ -65,239 +100,264 @@ Leg geometry and the IK are based on Emre Kalem & Özgür Toprak Önsoy's hexapo
 | Femur | 86.25 mm |
 | Tibia | 160.5 mm |
 
-Standing body height is `Z = -40 mm` (negative Z is down), sit pose `Z = -5 mm`, and the
-body-height range is limited to `-110 mm .. 0 mm`.
+The hip mounts are listed in `LEG_X` / `LEG_Y` — corner legs at (±100.94, ±57.11), middle legs at (0, ±105.72) — and are used only to sign the leveling correction per leg.
 
----
-
-## Wiring / pin map
-
-### Servos — `{coxa, femur, tibia}`
+### Servos — `SERVO_PIN[leg] = {coxa, femur, tibia}`
 
 | Leg | Position | Coxa | Femur | Tibia |
 |---|---|---|---|---|
-| 1 | Right Front (RF) | 10 | 9 | 8 |
-| 2 | Right Middle (RM) | 7 | 6 | 5 |
-| 3 | Right Rear (RR) | 4 | 3 | 2 |
-| 4 | Left Rear (LR) | 36 | 33 | 24 |
-| 5 | Left Middle (LM) | 28 | 25 | 37 |
-| 6 | Left Front (LF) | 15 | 14 | 29 |
+| 1 | Right Front (RF) | 2 | 3 | 4 |
+| 2 | Right Middle (RM) | 5 | 6 | 7 |
+| 3 | Right Rear (RR) | 8 | 9 | 10 |
+| 4 | Left Rear (LR) | 29 | 14 | 15 |
+| 5 | Left Middle (LM) | 37 | 25 | 28 |
+| 6 | Left Front (LF) | 24 | 33 | 36 |
 
-Pulse range is **500–2500 us** (`SERVO_US_MIN` / `SERVO_US_MAX`) on all channels.
+All channels use the same 500–2500 µs range (`SERVO_US_MIN` / `SERVO_US_MAX`).
 
 ### Sensors and display
 
 | Signal | Pin | Notes |
 |---|---|---|
-| Battery voltage sense | 38 (A14) | divider ratio 11.352 |
+| Battery voltage sense | 38 (A14) | Divider ratio 11.352 |
 | Battery current sense | 39 (A15) | 18.18 A/V, zeroed at boot |
-| OLED SDA | 18 | `Wire`, 400 kHz |
-| OLED SCL | 19 | `Wire`, 400 kHz |
+| I²C SDA (OLED + IMU) | 18 | `Wire`, 400 kHz |
+| I²C SCL (OLED + IMU) | 19 | `Wire`, 400 kHz |
 
-> The OLED is optional at runtime: if it is not found the firmware keeps running and
-> reports `oled=NOT FOUND` over Serial.
+> The OLED and the IMU are optional at runtime: if either is missing the firmware keeps running and reports `oled=NOT FOUND` / `imu=NOT FOUND` over Serial. Without the IMU, leveling cannot be enabled.
 
 ---
 
-## Controls
+## ⌨️ Usage
+
+### Gamepad controls
 
 | Input | Action |
 |---|---|
-| Left stick up/down | Walk forward / backward |
-| Left stick left/right | Strafe left / right |
+| **A** | STAND pose (coxa 90°, femur 105°, tibia 160°); also ARMS walking while `AUTO_ARM = true` |
+| **B** | SIT pose (coxa 90°, femur 180°, tibia 160°) — the boot pose |
+| **START** | ARM / DISARM walking (boots DISARMED) |
+| Left stick Y | Walk forward / backward |
 | Right stick X | Turn (yaw) |
-| Right stick Y | Body height (up = higher) |
-| D-pad Up / Down | Step height +5 / -5 mm (20–100 mm) |
-| D-pad Left / Right | Gait speed -0.1 / +0.1 Hz (0.3–1.5 Hz) |
-| LB / RB | Step length -5 / +5 mm (20–90 mm) |
-| LT / RT | Body height +5 / -5 mm (5 mm steps) |
-| A | Stand pose (`Z = -40 mm`) |
-| B | Sit / low pose (`Z = -5 mm`) |
-| X | Toggle gait: TRIPOD <-> WAVE |
-| Y | Print status to Serial |
-| START | ARM / DISARM walking (boots DISARMED) |
-| BACK | Reset all settings to defaults |
+| Right stick Y | Body height — continuous femur offset, 30 °/s at full deflection |
+| D-pad Up / Down | Step height +5 / −5 mm (20–100 mm) |
+| D-pad Left / Right | Gait frequency −0.1 / +0.1 Hz (0.2–1.0 Hz) |
+| LB / RB | Step length −5 / +5 mm (20–90 mm) |
+| LT / RT | Body height − / + (±5° femur offset per press, limited to ±25°) |
+| **X** | Toggle gait: TRIPOD ↔ WAVE |
+| **Y** | Print the status line to Serial |
+| **L3** | Toggle IMU body leveling |
+| **BACK** | Reset step length, step height, gait frequency, body offset and gait to defaults |
 
-The left/right stick axes pass through a **0.15 deadzone** with rescaling so full stick
-travel still maps to full speed. Walking only happens while **ARMED**.
+Walking happens only while **ARMED** and in **STAND**. The sticks pass through a **0.15 deadzone** with rescaling, so full stick travel still maps to full speed, and the gait clock runs at 40–100 % of the set frequency depending on stick deflection.
 
----
+Axis and button indices are gamepad-specific (`AXIS_*`, `BTN_*` in the sketch). Defaults: axes LY = 1, RX = 2, RY = 5, D-pad hat = 9 (LX = 0 is defined but unused); buttons X 0, A 1, B 2, Y 3, LB 4, RB 5, LT 6, RT 7, BACK 8, START 9, L3 10. If your pad does not respond as expected, send `d` over Serial and press each control to see which index moves.
 
-## Serial commands
-
-Open the Serial Monitor at **115200 baud**:
+### Serial console (115200 baud)
 
 | Key | Effect |
 |---|---|
-| `d` | Toggle raw gamepad dump (buttons + axes 0-9, every 200 ms) |
-| `s` | Print the current status line |
-| `i` | Scan the I2C bus (use this first if the OLED stays blank) |
+| `d` | Toggle the raw gamepad dump (button mask + axes 0–9, every 200 ms) |
+| `s` | Print the status line |
+| `i` | Scan the I²C bus — use this first if the OLED or IMU stays silent |
+| `l` | Toggle body leveling |
+| `c` | Recalibrate the IMU (leveling switches off; keep the robot flat and still) |
 
-Example status line:
-
-```
-armed=1 gait=TRIPOD stepLen=50.00 stepH=60.00 speed=0.70Hz bodyZ=-40.00 batt=11.86V 1.42A 62% used=184mAh oled=OK
-```
-
----
-
-## Battery monitor
-
-- The ADC runs at **12-bit** resolution with **16x hardware averaging**.
-- Every reading is the **median of 9 samples** after a dummy read, which rejects servo
-  current spikes.
-- Voltage is filtered with a slow IIR (`0.92 old + 0.08 new`).
-- Current is filtered faster (`0.85 / 0.15`) and the zero-current offset is measured over
-  20 samples at boot, before the servos are attached.
-- Percent comes from a piecewise **3S Li-ion discharge curve** (12.60 V = 100 % down to
-  10.20 V = 0 %), with a small IR-sag compensation while under load.
-- `mAh consumed` is integrated from the filtered current.
-- Below **10.35 V for 3.5 s** the alarm latches and the top of the OLED blinks
-  `!! LOW BATTERY !!`.
-
-OLED layout:
+The status line is printed as one line in this format:
 
 ```
-ARMED  TRIPOD
-62%        11.86V
-           1.42A
---------------------------------
-16.8W     Used:184mAh
+armed=<0|1> pose=<STAND|SIT> gait=<TRIPOD|WAVE> stepLen=<mm> stepH=<mm> speed=<Hz>Hz bodyOff=<deg>
+batt=<V>V <A>A <%>% used=<mAh>mAh oled=<OK|NOT FOUND> imu=<OK|NOT FOUND> level=<ON|OFF> roll=<deg> pitch=<deg> corr=<roll>/<pitch>
 ```
 
-The OLED redraw is asynchronous to the 50 Hz servo frame, so a slow I2C transfer never
-stalls the legs.
+---
+
+## ⚙️ How It Works
+
+### Gait engine (servo-angle space)
+
+1. **Poses** — STAND = coxa 90°, femur 105°, tibia 160°; SIT = coxa 90°, femur 180°, tibia 160°. Walking is computed as offsets from STAND.
+2. **Phase** — while a walk or turn input is present, `gaitT` advances at `cycleHz × clamp(max(|vx|, |rot|), 0.4, 1.0)`. Each leg adds its phase offset `off[i]`:
+   - TRIPOD (swing = 0.5): `0, 0.5, 0, 0.5, 0, 0.5`
+   - WAVE (swing = 1/6): `4/6, 5/6, 0, 3/6, 2/6, 1/6`
+3. **Swing / stance** — during the first `swing` fraction of its cycle a leg moves forward (`stride = u − 0.5`) and lifts by `sin(u·π) × stepHeight × 0.8 °/mm`; for the rest of the cycle it sweeps back on the ground (`stride = 0.5 − u`).
+4. **Coxa sweep** — `coxaOff = stride × (vx × stepLength × 0.75 °/mm × FWD_SIGN[i] + rot × 15° × TURN_SIGN[i])`; `TURN_SIGN` is mirrored for the left legs so the body yaws.
+5. **Lift** — femur = 105° + `bodyOff` + `FEMUR_LIFT_SIGN × lift`; tibia = 160° + `TIBIA_LIFT_SIGN × lift × 0.8`.
+6. **Leveling** — when enabled, femur += 1.5 × (`levelRoll` × sign(`LEG_Y`) − `levelPitch` × sign(`LEG_X`)).
+7. **Limits** — coxa 45–135°, femur 0–180°, tibia 0–160°.
+8. **Output stage** (`writeServo`) — optional inversion (180° − angle), trim, clamp, 0.3° deadband and a 90 °/s slew limit (1.8° per 20 ms frame), then `µs = 500 + angle × 11.11`, written as 50 Hz PWM at 16-bit resolution.
+
+### Body leveling (MPU6050)
+
+- At boot `imuInit()` wakes the MPU6050 at `0x68` and averages **1,500** samples for gyro bias and accelerometer offsets — keep the robot flat and still. Send `c` to repeat it.
+- `imuUpdate()` runs every 5 ms; the X and Y axes are inverted in `imuRemapAxes()` to match the mounting.
+- A complementary filter (α = 0.98) fuses gyro and accelerometer; the accelerometer is ignored while |a| is outside 0.85–1.15 g.
+- Roll and pitch each drive a PI controller (Kp 1.0, Ki 2.0, Kd 0) clamped to ±20°. The correction is slew-limited to 120 °/s and applied through the femurs with gain 1.5.
+- Leveling starts **OFF** (toggle with **L3** or `l`). It turns itself off above 45° of roll or pitch, and after 10 consecutive failed IMU reads the IMU is marked unavailable until it is recalibrated with `c`.
+
+### Battery monitor
+
+- The ADC runs at **12-bit** resolution with **16× hardware averaging**; every reading is the **median of 9 samples** after a dummy read, which rejects servo current spikes.
+- Voltage is scaled by 11.352 and filtered with a slow IIR (`0.92 old + 0.08 new`); the displayed value updates on changes of 0.02 V or more.
+- Current is `(reading − zero offset) × 18.18 A/V`, clamped at 0 and filtered faster (`0.85 / 0.15`). The zero offset is the mean of 20 readings taken at boot, before the servos are attached.
+- Percent comes from a piecewise **3S Li-ion discharge curve** — 12.60 V = 100 %, 12.33 V = 90 %, 12.06 V = 75 %, 11.55 V = 50 %, 11.13 V = 25 %, 10.50 V = 10 %, 10.20 V = 0 % — with IR-sag compensation (+0.035 V per amp of load current, applied above 0.5 A).
+- `mAh consumed` is integrated from the filtered current. The battery is sampled every 100 ms.
+- At or below **10.35 V for 3.5 s** the alarm is raised and the top OLED row alternates with an inverted `!! LOW BATTERY !!` banner; it clears when the voltage recovers above 10.35 V.
+
+The OLED is redrawn every 500 ms (`OLED_PERIOD_MS`), after the legs have been updated for that frame:
+
+```
+ARMED  STAND            ← DISARM / SIT; alternates with " !! LOW BATTERY !! " on alarm
+xx%        xx.xxV       ← state of charge (large) · battery voltage
+           x.xxA        ← current
+R+x.x P+x.x LVL         ← IMU roll / pitch, LVL or --- ("IMU NOT FOUND" without an IMU)
+────────────────────
+xx.xW     Used:xxxmAh   ← power · charge consumed
+```
 
 ---
 
-## First-time setup & servo calibration
+## 📊 Specifications
 
-1. **Mount the horns at 90 deg.** In the sketch set:
+All tunables live in the `CONFIG` section at the top of the sketch.
 
-   ```cpp
-   #define CAL_MODE 1
-   ```
-
-   Upload, power the robot, and the firmware holds every servo at 90 deg and does
-   nothing else. Mount each horn so the leg is in its neutral pose, then power down.
-2. Set `CAL_MODE 0` and upload again.
-3. **Lift the robot onto a stand** so the legs can move freely and test all controls.
-4. If a leg is mirrored, flip the corresponding entry in `SERVO_INV[leg][j]`.
-5. If a leg is slightly off-centre, trim it with `SERVO_TRIM[leg][j]` (degrees, added
-   after any inversion).
-6. Only then put the robot on the floor and try TRIPOD, then WAVE.
-
----
-
-## Building and uploading
-
-Requirements:
-
-- **Arduino IDE 2.x** (or `arduino-cli`) with **Teensyduino** for Teensy 4.1
-- Libraries:
-  - `USBHost_t36` (bundled with Teensyduino)
-  - `Servo` (bundled with Teensyduino)
-  - `Wire` (bundled)
-  - `Adafruit GFX Library`
-  - `Adafruit SSD1306`
-
-Board settings:
-
-- Board: **Teensy 4.1**
-- USB Type: **Serial** (or Serial + Keyboard/Mouse; USB host works either way)
-- CPU speed: 600 MHz (default is fine)
-- Serial Monitor: **115200 baud**
-
-The sketch folder must keep the same name as the `.ino` file (`hexapod-18dof`).
+| Parameter | Value | Constant(s) |
+|---|---|---|
+| Servo frame | 50 Hz (20 ms) | `FRAME_DT` |
+| Servo pulse | 500–2500 µs over 0–180° (≈ 11.1 µs/°) | `SERVO_US_MIN/MAX`, `SERVO_FULL_US`, `SERVO_SPAN_DEG` |
+| Joint limits | coxa 0–180° (45–135° in the gait) · femur 0–180° · tibia 0–160° | `JOINT_MIN/MAX_DEG`, `COXA_MIN/MAX_DEG` |
+| Deadband · slew limit | 0.3° · 90 °/s | `SERVO_DEADBAND_DEG`, `SERVO_MAX_DPS` |
+| Step length | 40 mm default · 20–90 mm · ±5 mm per press | `DEF_STEP_LENGTH` |
+| Step height | 35 mm default · 20–100 mm · ±5 mm per press | `DEF_STEP_HEIGHT` |
+| Gait frequency | 0.6 Hz default · 0.2–1.0 Hz · ±0.1 Hz per press | `DEF_CYCLE_HZ` |
+| Body offset (femur) | ±25° · ±5° per trigger press · 30 °/s on the stick | `BODY_OFF_MAX` |
+| Stride / lift gains | coxa 0.75 °/mm · femur 0.8 °/mm · tibia 0.8 × femur lift | `STRIDE_DEG_PER_MM`, `LIFT_DEG_PER_MM`, `TIBIA_LIFT_RATIO` |
+| Turn sweep | 15° of coxa at full stick | `TURN_DEG` |
+| Direction signs | lift −1 (femur, tibia) · forward +1 (all legs) · turn +1 right / −1 left | `FEMUR_LIFT_SIGN`, `TIBIA_LIFT_SIGN`, `FWD_SIGN`, `TURN_SIGN` |
+| Stick deadzone | 0.15, rescaled | `DEADZONE` |
+| Auto-arm on STAND | enabled | `AUTO_ARM` |
+| IMU rate · filter | 5 ms (200 Hz) · α = 0.98 | `IMU_PERIOD_US`, `IMU_ALPHA` |
+| Leveling | ±20° · 120 °/s · femur gain 1.5 · cut-off 45° | `LEVEL_MAX_DEG`, `LEVEL_MAX_RATE`, `LEVEL_FEMUR_GAIN`, `TILT_CUTOFF_DEG` |
+| IMU calibration | 1,500 samples | `IMU_CAL_SAMPLES` |
+| Battery sensing | 11.352 : 1 divider · 18.18 A/V | `V_DIVIDER_RATIO`, `AMPS_PER_VOLT` |
+| Battery thresholds | warn ≤ 10.35 V for 3.5 s · empty 10.20 V | `WARN_VOLTS`, `WARN_DELAY_MS`, `MIN_VOLTS` |
+| OLED refresh | 500 ms | `OLED_PERIOD_MS` |
 
 ---
 
-## How the gait engine works
+## 🗂️ Repository Structure
 
-1. **Home positions** – each leg's rest foot position is placed radially outward from its
-   hip at `reach = coxa + femur*cos45 + tibia*cos(-45)`, at `STAND_Z`.
-2. **Phase** – `gaitT` advances at `cycleHz` while a direction input is present. Each leg
-   has a phase offset `off[i]`, so the legs are grouped:
-   - TRIPOD: `0, 0.5, 0, 0.5, 0, 0.5` (alternating tripods)
-   - WAVE: `4/6, 5/6, 0, 3/6, 2/6, 1/6` (one leg at a time)
-3. **Swing / stance** – during the first `swing` fraction of a leg's cycle the foot moves
-   along the stride and lifts by `sin(u*pi) * stepHeight`; for the rest it sweeps back on
-   the ground.
-4. **Body motion** – each stride is offset by `vx/vy * stride * stepLength`, and yaw rotates
-   the home position by `rot * stride * 15 deg`.
-5. **IK** – the target is rotated into the leg's neutral frame, then solved with the
-   law of cosines (coxa yaw, femur angle, tibia angle), clamped to reachable distance and
-   to `45..135 deg` on the coxa.
-6. **Smoothing** – the servo targets chase the IK goal with a `0.35` lerp per 20 ms frame,
-   which removes snapping when inputs change.
+```
+hexapod-18dof/                # clone target (see Quick Start)
+├── hexapod-18dof.ino         # complete firmware — one sketch, in sections:
+│                             #   CONFIG          pins, trims, joint limits, gait / IMU / battery constants
+│                             #   STATE           USB host objects, gait table, poses, runtime state
+│                             #   IMU / LEVELING  MPU6050 driver, calibration, complementary filter, PI loops
+│                             #   HELPERS         PWM servo output, stick normalisation, gait → joint angles
+│                             #   BATTERY / OLED  ADC sampling, charge curve, I²C scan, display layout
+│                             #   SETUP / LOOP    boot sequence and the 50 Hz control frame
+├── LICENSE                   # MIT, with attribution for the upstream leg geometry / IK
+├── .gitignore                # Arduino/Teensy build outputs (build/, *.hex, *.elf, …) and editor files
+└── README.md
+```
 
 ---
 
-## Tuning
+## 🚀 Quick Start Guide
 
-All in the `CONFIG` section at the top of the sketch:
+### 1. Install the toolchain
 
-| Constant | Meaning |
-|---|---|
-| `STAND_Z`, `SIT_Z`, `Z_MIN`, `Z_MAX` | Body heights and limits (mm) |
-| `DEF_STEP_LENGTH` | Default stride (mm) |
-| `DEF_STEP_HEIGHT` | Default foot lift (mm) |
-| `DEF_CYCLE_HZ` | Default gait frequency |
-| `ROTATION_STEP_RAD` | Yaw per stride (default 15 deg) |
-| `SMOOTHING` | Target lerp per frame (higher = snappier) |
-| `DEADZONE` | Stick deadzone (0-1) |
-| `SERVO_US_MIN/MAX` | Pulse width calibration |
-| `V_DIVIDER_RATIO`, `AMPS_PER_VOLT` | Battery sensing calibration |
-| `WARN_VOLTS`, `MIN_VOLTS` | Alarm / empty thresholds |
+- **Arduino IDE 2.x** (or `arduino-cli`) with **Teensyduino** for Teensy 4.1.
+- Libraries: **Adafruit GFX Library** and **Adafruit SSD1306** from the Library Manager. `USBHost_t36` and `Wire` ship with Teensyduino.
 
-Axis and button indices in `AXIS_*` / `BTN_*` are gamepad-specific. If your pad does not
-respond as expected, send `d` over Serial and press each control to see which index moves.
+### 2. Clone into a sketch folder named after the `.ino`
+
+Arduino requires the sketch folder to have the same name as the sketch (`hexapod-18dof`):
+
+```bash
+git clone https://github.com/5aranx/DESIGN-AND-FABRICATION-OF-A-REMOTE-CONTROLLED-18-DOF-HEXAPOD-ROBOT-FOR-ROUGH-TERRAIN-NAVIGATION.git hexapod-18dof
+```
+
+### 3. Align the servo horns (`CAL_MODE`)
+
+1. In the sketch set `#define CAL_MODE 1`, upload and power the robot — every servo is held at 90° and nothing else runs.
+2. Mount each horn so the leg sits in its neutral pose, then power down.
+3. Set `CAL_MODE 0` and upload again.
+
+### 4. Build and upload
+
+Board settings: **Teensy 4.1**, USB Type **Serial** (or Serial + Keyboard/Mouse — USB host works either way), CPU speed 600 MHz (the default is fine), Serial Monitor **115200 baud**.
+
+With `arduino-cli` instead of the IDE:
+
+```bash
+URL=https://www.pjrc.com/teensy/package_teensy_index.json
+arduino-cli core update-index --additional-urls "$URL"
+arduino-cli core install teensy:avr --additional-urls "$URL"
+arduino-cli lib install "Adafruit GFX Library" "Adafruit SSD1306"
+arduino-cli compile --fqbn teensy:avr:teensy41 hexapod-18dof
+arduino-cli board list                      # find the Teensy port
+arduino-cli upload --fqbn teensy:avr:teensy41 -p <port> hexapod-18dof
+```
+
+### 5. First power-up — on a stand
+
+1. **Lift the robot onto a stand** so the legs move freely, and plug the gamepad into the Teensy **USB host** port.
+2. Power on with the body flat and still: the current sensor is zeroed and the IMU calibrates, then the servos attach one leg at a time (150 ms apart) into SIT.
+3. Press **A** (STAND, auto-arms while `AUTO_ARM = true`) — or **START**, then **A** — and test every control.
+4. Flip a mirrored joint in `SERVO_INV[leg][j]`, wrong walking or turning directions with `FWD_SIGN` / `TURN_SIGN` / `FEMUR_LIFT_SIGN` / `TIBIA_LIFT_SIGN`, and trim small offsets with `SERVO_TRIM[leg][j]` (degrees, added after any inversion).
+5. Only then put the robot on the floor and try TRIPOD, then WAVE.
 
 ---
 
-## Troubleshooting
+## 🔧 Troubleshooting
 
 | Symptom | Check |
 |---|---|
-| OLED blank | Send `i` to scan I2C, check SDA=18 / SCL=19, 3.3 V, GND and pull-ups; the code tries `0x3C` then `0x3D` |
-| Gamepad not detected | Must be plugged into the **Teensy USB host** port (not the programming port); `USBHost_t36` supports most HID pads |
-| Robot does not walk | Press **START** first (boots DISARMED), then move the left stick |
-| Robot disarms by itself | Gamepad was unplugged/lost – this is intentional |
-| Legs twitch / buzz | Servo power sag or bad ground; check battery voltage on the OLED |
+| OLED blank | Send `i` to scan I²C; check SDA 18 / SCL 19, 3.3 V, GND and pull-ups — the code tries `0x3C`, then `0x3D` |
+| `IMU NOT FOUND` on the OLED | The MPU6050 must answer at `0x68` on the same bus; send `i`, then `c` once it is found |
+| Gamepad not detected | It must be in the Teensy **USB host** port, not the programming port; `USBHost_t36` supports most HID pads |
+| Robot does not walk | Walking needs ARMED **and** STAND: press **A** (auto-arms) or **START** then **A**, then use the left stick |
+| Robot disarms by itself | The gamepad was unplugged or lost — this is intentional |
+| Leveling switches off | Tilt exceeded 45° (re-enable with **L3** / `l`) or IMU reads kept failing (check the bus, then `c`) |
+| Legs twitch / buzz | Servo power sag or a bad ground; check the battery voltage on the OLED |
 | Wrong joint direction | Flip `SERVO_INV[leg][j]` |
-| Legs collide / over-reach | Reduce `stepLength`, `bodyZ` range or `stepHeight` |
-| Battery % jumps | Re-check `V_DIVIDER_RATIO` and `AMPS_PER_VOLT`, and the current-sensor zero offset |
-| Servo jitter at boot | Normal until `batteryInit()` finishes (~0.5 s); servos are attached afterwards |
+| Walks or turns the wrong way | Flip `FWD_SIGN[i]`, `TURN_SIGN[i]`, `FEMUR_LIFT_SIGN` or `TIBIA_LIFT_SIGN` |
+| Legs collide / over-reach | Reduce `stepLength`, `stepHeight` or the body-offset range (`BODY_OFF_MAX`) |
+| Battery % jumps | Re-check `V_DIVIDER_RATIO`, `AMPS_PER_VOLT` and the current-sensor zero offset |
+| Servo jitter at boot | Normal until `batteryInit()` and `imuInit()` finish; the servos are attached afterwards |
 
 ---
 
-## Safety
+## ⚠️ Safety
 
-- **Always test on a stand first.** An 18-servo hexapod can move violently on the first
-  power-up if a horn is mounted wrong.
+- **Always test on a stand first.** An 18-servo hexapod can move violently on the first power-up if a horn is mounted wrong.
 - Keep fingers clear of the legs while armed.
 - Use a fuse and a proper BMS on the battery pack.
-- Do not exceed the mechanical reach limits; the IK clamps, but the structure may still
-  bind.
-- The firmware never arms itself: START is required after every boot and after any
-  gamepad disconnect.
+- Respect the mechanical limits: the firmware clamps every joint (coxa 45–135° while walking, tibia ≤ 160°), but the structure may still bind.
+- The firmware never arms on its own: it boots DISARMED and disarms on gamepad loss. Arming needs **START**, or **A** while `AUTO_ARM = true` — set `AUTO_ARM = false` to require **START** after every boot and every gamepad disconnect.
 
 ---
 
-## Credits
+## 🙏 Acknowledgements
 
-- IK / leg geometry based on the hexapod by **Emre Kalem** and **Özgür Toprak Önsoy** (MIT).
-- Adafruit GFX and SSD1306 libraries for the display.
-- PJRC Teensy 4.1 `USBHost_t36` and `Servo` libraries.
+- Leg geometry and the original inverse-kinematics implementation are based on the hexapod by **Emre Kalem** and **Özgür Toprak Önsoy** (MIT).
+- **Adafruit GFX** and **Adafruit SSD1306** libraries for the display.
+- **PJRC** — Teensy 4.1, Teensyduino and the `USBHost_t36` library.
 
-## Contributors
+### 👥 Contributors
 
-- saranshsingh2006@gmial.com - Saransh Singh
-- shahidjnp60@gmail.com - Shahid Khan
-- smarthpanwar191@gmail.com - Smarth Panwar
-- swayampanwar191@gmail.com - Swayam Panwar
-- shrutishravya18@gmail.com - Shruti Shravya 
+Saransh Singh · Shahid Khan · Smarth Panwar · Swayam Panwar · Shruti Shravya
 
-## License
+---
 
-MIT (see the upstream hexapod project for the original IK work).
+## 📄 License
+
+Released under the MIT License — see [LICENSE](LICENSE). The inverse-kinematics work and leg geometry come from the upstream hexapod project by Emre Kalem and Özgür Toprak Önsoy, also released under the MIT License.
+
+---
+
+<div align="center">
+  <sub>Eighteen servos, one Teensy 4.1 — always test on a stand first.</sub><br/>
+  <b>Made by Saransh Singh &amp; team</b>
+</div>
